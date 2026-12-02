@@ -2,6 +2,8 @@
 set -euo pipefail
 cd "${0:A:h:h}"
 mkdir -p build/tests
+clang++ -std=c++14 tests/ec-notify.cpp -o build/tests/ec-notify
+build/tests/ec-notify
 clang -fobjc-arc -fmodules tests/touchpad-policy.m AlienFxTest/ScreenStateObserver.m \
   -framework Cocoa -framework IOKit -framework ApplicationServices -framework Carbon \
   -framework ServiceManagement -o build/tests/touchpad-policy

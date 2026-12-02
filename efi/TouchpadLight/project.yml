@@ -1,0 +1,32 @@
+name: A51mTouchpadLight
+targets:
+  A51mTouchpadLight:
+    type: bundle
+    platform: macOS
+    sources:
+      - path: A51mTouchpadLight.cpp
+      - path: ECNotify.hpp
+    settings:
+      base:
+        MACH_O_TYPE: mh_kext
+        WRAPPER_EXTENSION: kext
+        PRODUCT_BUNDLE_IDENTIFIER: com.alienfx.A51mTouchpadLight
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ARCHS: x86_64
+        VALID_ARCHS: x86_64
+        ONLY_ACTIVE_ARCH: NO
+        MACOSX_DEPLOYMENT_TARGET: '10.11'
+        CLANG_CXX_LANGUAGE_STANDARD: c++14
+        CLANG_ENABLE_MODULES: NO
+        GCC_ENABLE_CPP_EXCEPTIONS: NO
+        GCC_ENABLE_CPP_RTTI: NO
+        GCC_PREPROCESSOR_DEFINITIONS: '$(inherited) KERNEL KERNEL_EXTENSION'
+        KERNEL_EXTENSION_HEADER_SEARCH_PATHS: '$(AFX_KERNEL_SDK)/Headers'
+        KERNEL_FRAMEWORK_HEADERS: '$(AFX_KERNEL_SDK)/Headers'
+        LIBRARY_SEARCH_PATHS: '$(AFX_KERNEL_SDK)/Library/x86_64'
+        MODULE_NAME: com.alienfx.A51mTouchpadLight
+        MODULE_VERSION: 0.1.0
+        CODE_SIGNING_ALLOWED: NO
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        DEBUG_INFORMATION_FORMAT: dwarf

@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key>
+	<string>A51mTouchpadLight</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.alienfx.A51mTouchpadLight</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>A51mTouchpadLight</string>
+	<key>CFBundlePackageType</key>
+	<string>KEXT</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>0.1.0</string>
+	<key>IOKitPersonalities</key>
+	<dict>
+		<key>A51m touchpad initialization</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>com.alienfx.A51mTouchpadLight</string>
+			<key>IOClass</key>
+			<string>A51mTouchpadLight</string>
+			<key>IOMatchCategory</key>
+			<string>A51mTouchpadLight</string>
+			<key>IOPropertyMatch</key>
+			<dict>
+				<key>ProductID</key>
+				<integer>33941</integer>
+				<key>VendorID</key>
+				<integer>1739</integer>
+			</dict>
+			<key>IOProviderClass</key>
+			<string>RMII2C</string>
+		</dict>
+	</dict>
+	<key>OSBundleLibraries</key>
+	<dict>
+		<key>com.1Revenger1.RMII2C</key>
+		<string>1.0</string>
+		<key>com.apple.kpi.iokit</key>
+		<string>11.0.0</string>
+		<key>com.apple.kpi.libkern</key>
+		<string>11.0.0</string>
+		<key>com.apple.kpi.mach</key>
+		<string>11.0.0</string>
+	</dict>
+	<key>OSBundleRequired</key>
+	<string>Root</string>
+</dict>
+</plist>

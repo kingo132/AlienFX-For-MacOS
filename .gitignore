@@ -1,2 +1,6 @@
 
 /build/
+
+# Generated kernel helper project
+efi/TouchpadLight/A51mTouchpadLight.xcodeproj/
+efi/TouchpadLight/build/

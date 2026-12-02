@@ -26,3 +26,27 @@ Each string uses `e070=6a` form. Notify values `0x0470`…`0x0477` tell VoodooPS
 Compile with `iasl -p SSDT-AFXKEY SSDT-AFXKEY.dsl`, validate the full candidate configuration with the matching OpenCore `ocvalidate`, and preserve copies of the previous config and keyboard Info.plist before installing. Restore those two files to remove the bridge; an unreferenced SSDT is not loaded. Keep private live config/SMBIOS data outside this repository.
 
 After reboot, inspect `~/Library/Logs/AlienFX/status.json` and press each requested key separately. Confirm ordinary F9/F10 brightness remains working, Fn+F11 toggles touch movement/tapping/scrolling while an external mouse remains usable (physical buttons currently remain active on the A51m R2), and repeat after sleep/wake. Input Monitoring must belong to the current signed app.
+
+## BIOS Auto touchpad light candidate
+
+`TouchpadLight/` builds a separate `A51mTouchpadLight.kext`. It is an **unverified initialization candidate**, not a completed Auto implementation. It preserves BIOS Auto and the installed VoodooRMI 1.3.5/RMII2C driver. It does not claim that successfully sending a command means the light has illuminated.
+
+Evidence checked on 2026-12-02:
+
+- User reports Windows Auto lights the touchpad on finger contact, then extinguishes it when idle.
+- The local Windows SYSTEM hive was read from a read-only NTFS mount. Its installed touchpad is `HID\\DELL099B&Col01`, `DellWPF_RMIHID_GROUP25_RMIHID_Inst`, Synaptics 19.5.17.18, using I2C HID. Its effective `Services\\SynTP\\Parameters\\KBCNotifyConfig` is `0x91`.
+- The active macOS transport is **RMII2C**, vendor `0x06CB`, product `0x8495`, with VoodooRMI 1.3.5. It is not the SMBus transport; the upstream organization name VoodooSMBus must not be mistaken for the running transport.
+- The installed Windows driver and Dell's 19.5.17.16 package contain an RMIHID enable/disable notification path: command `0x97`, enabled data `0x02`, disabled data `0x01`. For config `0x91`, it uses command/status port `0x6C` and data port `0x68`. The separate contact notification branch requires config bit `0x20`, which is absent in this machine's saved configuration. Therefore blindly adding per-contact `0x04/0x05` writes is not justified by that configuration.
+- [Dell's official A02 driver](https://www.dell.com/support/home/en-us/drivers/driversdetails?driverid=hvgmx) addresses touchpad RGB failure. Its release notes describe the `0xFF` busy-state cleanup on the `68/6C` notification path. This is protocol evidence, not proof that missing notification is the sole cause on macOS.
+
+The candidate sends only the fixed enable notification, followed by that cleanup, two seconds after start and after wake. It performs one bounded attempt per transition, with no periodic polling and no input capture. It checks the exact exported DSDT header/length/revision and Synaptics VID/PID before running. It uses a separate IOMatchCategory, does not open or replace the input driver, and exposes no arbitrary EC writes. It never accesses keyboard ports `60/64` or modifies BIOS Setup/NVRAM. An absent or busy port results in no write; any subsequent timeout stops further writes. Serialization is on a dedicated workloop/command gate.
+
+Build with XcodeGen, Xcode, and MacKernelSDK:
+
+```sh
+AFX_KERNEL_SDK=/absolute/path/to/MacKernelSDK zsh efi/TouchpadLight/build.sh
+```
+
+Load `A51mTouchpadLight.kext` after `RMII2C.kext` in OpenCore Kernel/Add. Inspect with `ioreg -r -c A51mTouchpadLight -d 1 -l`. `LastResult=notification-accepted-light-unverified` reports only transport completion. Unit tests exercise the production notification routine with fake ports and do not execute hardware I/O.
+
+Hardware acceptance still required: keep BIOS Auto, touch the pad, leave it idle, adjust AlienFX touchpad brightness (including zero), and repeat after sleep/wake. Also check the already installed Fn-key bridge. If the light stays dark, inspect the result before changing any parameters; do not scan EC commands. Removing the helper's Kernel/Add entry and rebooting rolls back this candidate independently of the hotkey bridge.
