@@ -44,7 +44,7 @@ namespace AlienFX_SDK
     #define MAX_BUFFERSIZE 64
 
     typedef int32_t DWORD;
-    typedef int8_t BYTE;
+    typedef uint8_t BYTE; // Windows BYTE is unsigned; brightness values span 0...255.
     typedef uint8_t byte;
     typedef unsigned char UCHAR;
     typedef uint32_t UINT;
@@ -153,6 +153,7 @@ namespace AlienFX_SDK
 
 	class Functions
 	{
+        friend struct PacketTestAccess; // Hardware-free packet regression tests.
 	private:
 
         IOHIDManagerRef managerRef = NULL;

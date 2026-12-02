@@ -79,8 +79,14 @@ static uint8_t AFXChassisHardwareBrightness(uint8_t brightness)
     const uint8_t hardwareBrightness = AFXChassisHardwareBrightness(brightness);
     // Area-51m R2 API v4 chassis mapping:
     // 0 Alien Head, 1 Touchpad, 2 Power Button, 3 Ring Top, 4 Ring Bottom.
-    const AlienFX_SDK::UCHAR lights[] = {0, 1, 2, 3, 4};
-    return chassisFn.SetBrightnessForLights(hardwareBrightness, lights, 5);
+    const AlienFX_SDK::UCHAR lights[] = {0, 2, 3, 4};
+    return chassisFn.SetBrightnessForLights(hardwareBrightness, lights, 4);
+}
+
+- (BOOL)setTouchpadBrightness:(uint8_t)brightness
+{
+    const AlienFX_SDK::UCHAR touchpad[] = {1};
+    return chassisFn.SetBrightnessForLights(AFXChassisHardwareBrightness(brightness), touchpad, 1);
 }
 
 - (BOOL)setChassisSleepStateWithPowerBrightness:(uint8_t)powerBrightness

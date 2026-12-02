@@ -117,3 +117,28 @@ The low-level AlienFX SDK was originally ported from [T-Troll/alienfx-tools](htt
 - Running outside Applications is detected and explained before enabling Launch at Login
 - Global keyboard-brightness hotkeys use Carbon `RegisterEventHotKey`, so they do not require Accessibility/Input Monitoring permissions
 - Diagnostics include the app version and hotkey configuration and briefly show `Diagnostics Copied ✓` after copying
+
+## v1.2.2 touchpad controls (hardware acceptance in progress)
+
+- Independent touchpad light switch and brightness, restored when AlienFX launches/reconnects. Chassis brightness no longer includes light ID 1. Display sleep, lock, Lights Off and Battery Saver override the touchpad light; its selected intensity is retained.
+- Menu / Control+Option+F11 toggle for the internal VoodooRMI **touch surface**. External mice are not selected. Claims are released on sleep and exit; disabled state is not persisted. The separate physical-button device is claimed only if it exposes a HID user client. On the tested A51m R2 it does not, so physical buttons remain active and the menu explicitly says so. This is not yet a complete hardware touchpad-disable implementation.
+- Fix the v1.2.1 failure path: an unsupported physical-button interface no longer undoes a successful touch-surface claim. Report missing devices separately from denied permissions. The actual toggle path now successfully acquires/releases the surface on this machine; physical movement/tap/scroll suppression still needs user confirmation.
+- Correct the Windows `BYTE` port to unsigned. Previously, hardware brightness values ≥128 overflowed the v4 calculation and produced values outside its 0–100 command range. Packet tests cover all 256 values.
+- Optional Area-51m R2 EC/WMI bridge in [efi/README.md](efi/README.md). F20 toggles the touchpad; other forwarded channels are capture-only until their physical keys are verified. F14/F15 are reserved for the existing brightness path. This does not change the macOS F9/F10 shortcuts.
+- Event-driven diagnostics at `~/Library/Logs/AlienFX/status.json` report the app's actual Input Monitoring access, HID result and received firmware key. A successful HID write is **not** proof that a lamp lit.
+
+The device maps light ID 1 to the touchpad, but this machine's light was still dark during initial brightness/white-colour probes. Dell BIOS has a separate **Advanced → Touchpad Backlight** setting (On/Auto); the current setting and its involvement remain unverified. Do not present the lighting issue as resolved until physically checked.
+
+### Signing and permissions
+
+For repeated local updates, sign with the same Apple Development identity instead of ad-hoc signing. Ad-hoc designated requirements are tied to each binary's cdhash: an enabled-looking old Input Monitoring entry can fail the code requirement check after an update. Remove the stale entry and add the actual `/Applications/AlienFX.app`, then relaunch. Do not edit the TCC database to grant access.
+
+`ALIENFX_SIGNING_IDENTITY` may be set to a local codesigning identity hash when using `build-release.sh`; no certificate/private key is included in this repository.
+
+### Hardware-free checks
+
+```sh
+./tests/run.sh
+```
+
+These exercise the actual brightness state machine, SDK report packets, and (when ACPICA is installed) the production SSDT with a simulated EC. They do not replace physical input/lighting or reboot verification.

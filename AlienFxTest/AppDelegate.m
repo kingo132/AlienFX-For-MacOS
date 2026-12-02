@@ -5,6 +5,7 @@
 #import <IOKit/ps/IOPowerSources.h>
 #import <IOKit/ps/IOPSKeys.h>
 #import <Carbon/Carbon.h>
+#import <IOKit/hid/IOHIDManager.h>
 #import <ApplicationServices/ApplicationServices.h>
 @import ServiceManagement;
 
@@ -24,6 +25,9 @@ static const NSInteger kSleepPowerIndicatorBrightness = 10;
 static const OSType kAFXHotKeySignature = 'AFXK';
 static const UInt32 kAFXHotKeyBrightnessDown = 1;
 static const UInt32 kAFXHotKeyBrightnessUp = 2;
+static const UInt32 kAFXHotKeyTouchpad = 3;
+static NSString * const kTouchpadBrightnessKey = @"TouchpadBrightness";
+static NSString * const kTouchpadLightEnabledKey = @"TouchpadLightEnabled";
 
 static NSString * const kKeyboardBrightnessKey = @"KeyboardBrightness";
 static NSString * const kChassisBrightnessKey = @"ChassisBrightness";
@@ -181,6 +185,25 @@ static NSString * const kProfileCustom = @"Custom";
 @property (nonatomic) NSTimeInterval touchGuardDeadline;
 @property (nonatomic) NSUInteger touchGuardRecoveryCount;
 
+@property (nonatomic) IOHIDDeviceRef disabledTouchpad;
+@property (nonatomic) IOHIDDeviceRef disabledTouchpadButtons;
+@property (nonatomic, strong) NSMutableArray<NSValue *> *firmwareHotKeys;
+@property (nonatomic, strong) NSMenuItem *firmwareKeyItem;
+@property (nonatomic, copy) NSString *lastFirmwareKey;
+@property (nonatomic) NSUInteger firmwareKeyCount;
+@property (nonatomic) IOReturn lastTouchpadResult;
+@property (nonatomic) IOReturn lastTouchpadButtonsResult;
+@property (nonatomic, copy) NSString *touchpadFailureStage;
+@property (nonatomic, strong) NSMenuItem *touchpadEnabledItem;
+@property (nonatomic, strong) NSMenuItem *touchpadLightItem;
+@property (nonatomic, strong) AFXBrightnessView *touchpadBrightnessView;
+@property (nonatomic) NSInteger desiredTouchpadBrightness;
+@property (nonatomic) NSInteger effectiveTouchpadBrightness;
+@property (nonatomic) BOOL touchpadLightEnabled;
+@property (nonatomic) BOOL touchpadLightWriteOK;
+@property (nonatomic) NSUInteger touchpadWriteGeneration;
+@property (nonatomic) NSTimeInterval lastTouchpadWrite;
+@property (nonatomic) EventHotKeyRef touchpadHotKey;
 @property (nonatomic) EventHotKeyRef brightnessDownHotKey;
 @property (nonatomic) EventHotKeyRef brightnessUpHotKey;
 @property (nonatomic) EventHandlerRef hotKeyEventHandler;
@@ -208,6 +231,10 @@ static NSString * const kProfileCustom = @"Custom";
 @property (nonatomic) NSUInteger powerButtonRestoreGeneration;
 @property (nonatomic) CFRunLoopSourceRef powerSourceRunLoopSource;
 
+- (void)firmwareKeyPressed:(UInt32)key;
+- (void)writeStatusSnapshot;
+- (void)toggleTouchpad:(id)sender;
+- (void)enableTouchpad;
 - (void)powerSourceDidChange;
 - (void)adjustKeyboardBrightnessByDelta:(NSInteger)delta;
 - (void)registerGlobalHotKeys;
@@ -244,6 +271,14 @@ static OSStatus AFXHotKeyPressed(EventHandlerCallRef nextHandler, EventRef event
     }
 
     AppDelegate *delegate = (__bridge AppDelegate *)userData;
+    if (hotKeyID.id >= 13 && hotKeyID.id <= 20) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [delegate firmwareKeyPressed:hotKeyID.id]; });
+        return noErr;
+    }
+    if (hotKeyID.id == kAFXHotKeyTouchpad) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [delegate toggleTouchpad:nil]; });
+        return noErr;
+    }
     NSInteger delta = 0;
     if (hotKeyID.id == kAFXHotKeyBrightnessDown) {
         delta = -kBrightnessStep;
@@ -313,6 +348,7 @@ static CGEventRef AFXTouchGuardEventCallback(CGEventTapProxy proxy, CGEventType 
 
 - (void)applicationWillTerminate:(NSNotification *)notification
 {
+    [self enableTouchpad];
     [self stopTouchGuard];
     [self unregisterGlobalHotKeys];
     self.reconnectGeneration++;
@@ -329,6 +365,8 @@ static CGEventRef AFXTouchGuardEventCallback(CGEventTapProxy proxy, CGEventType 
 - (void)registerDefaults
 {
     NSDictionary *defaults = @{
+        kTouchpadLightEnabledKey: @YES,
+        kTouchpadBrightnessKey: @50,
         kTouchGuardEnabledKey: @NO,
         kTouchGuardIntervalKey: @(kTouchGuardDefaultInterval),
         kKeyboardBrightnessKey: @35,
@@ -357,6 +395,8 @@ static CGEventRef AFXTouchGuardEventCallback(CGEventTapProxy proxy, CGEventType 
 - (void)loadSavedState
 {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    self.desiredTouchpadBrightness = MAX(0, MIN(100, [defaults integerForKey:kTouchpadBrightnessKey]));
+    self.touchpadLightEnabled = [defaults boolForKey:kTouchpadLightEnabledKey];
     self.desiredKeyboardBrightness = [defaults integerForKey:kKeyboardBrightnessKey];
     self.desiredChassisBrightness = [defaults integerForKey:kChassisBrightnessKey];
     self.activeProfile = [defaults stringForKey:kActiveProfileKey] ?: kProfileCustom;
@@ -412,6 +452,24 @@ static CGEventRef AFXTouchGuardEventCallback(CGEventTapProxy proxy, CGEventType 
     chassisItem.view = self.chassisBrightnessView;
     [self.statusMenu addItem:chassisItem];
 
+    NSMenuItem *touchpadBrightnessItem = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
+    self.touchpadBrightnessView = [[AFXBrightnessView alloc] initWithTitle:@"Touchpad Brightness"
+        target:self action:@selector(touchpadSliderChanged:)];
+    touchpadBrightnessItem.view = self.touchpadBrightnessView;
+    [self.statusMenu addItem:touchpadBrightnessItem];
+    self.touchpadLightItem = [[NSMenuItem alloc] initWithTitle:@"Touchpad Light · Restore at Launch"
+        action:@selector(toggleTouchpadLight:) keyEquivalent:@""];
+    self.touchpadLightItem.target = self;
+    [self.statusMenu addItem:self.touchpadLightItem];
+    self.touchpadEnabledItem = [[NSMenuItem alloc] initWithTitle:@"Touchpad Surface Enabled"
+        action:@selector(toggleTouchpad:) keyEquivalent:[NSString stringWithFormat:@"%C", (unichar)NSF11FunctionKey]];
+    self.touchpadEnabledItem.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagOption;
+    self.touchpadEnabledItem.target = self;
+    [self.statusMenu addItem:self.touchpadEnabledItem];
+    self.firmwareKeyItem = [[NSMenuItem alloc] initWithTitle:@"Firmware hotkeys: waiting for first event" action:nil keyEquivalent:@""];
+    self.firmwareKeyItem.enabled = NO;
+    [self.statusMenu addItem:self.firmwareKeyItem];
+
     [self.statusMenu addItem:NSMenuItem.separatorItem];
 
     self.profilesMenu = [[NSMenu alloc] initWithTitle:@"Presets"];
@@ -426,7 +484,7 @@ static CGEventRef AFXTouchGuardEventCallback(CGEventTapProxy proxy, CGEventType 
 
     [self.profilesMenu addItem:NSMenuItem.separatorItem];
 
-    NSString *f5Key = [NSString stringWithFormat:@"%C", NSF5FunctionKey];
+    NSString *f5Key = [NSString stringWithFormat:@"%C", (unichar)NSF5FunctionKey];
     NSMenuItem *brightnessDownItem = [[NSMenuItem alloc] initWithTitle:@"Keyboard Brightness −10%"
                                                                   action:@selector(decreaseKeyboardBrightness:)
                                                            keyEquivalent:f5Key];
@@ -434,7 +492,7 @@ static CGEventRef AFXTouchGuardEventCallback(CGEventTapProxy proxy, CGEventType 
     brightnessDownItem.target = self;
     [self.profilesMenu addItem:brightnessDownItem];
 
-    NSString *f6Key = [NSString stringWithFormat:@"%C", NSF6FunctionKey];
+    NSString *f6Key = [NSString stringWithFormat:@"%C", (unichar)NSF6FunctionKey];
     NSMenuItem *brightnessUpItem = [[NSMenuItem alloc] initWithTitle:@"Keyboard Brightness +10%"
                                                                 action:@selector(increaseKeyboardBrightness:)
                                                          keyEquivalent:f6Key];
@@ -642,6 +700,178 @@ static CGEventRef AFXTouchGuardEventCallback(CGEventTapProxy proxy, CGEventType 
     });
 }
 
+#pragma mark Touchpad controls
+
+- (void)touchpadSliderChanged:(NSSlider *)sender
+{
+    self.desiredTouchpadBrightness = MAX(0, MIN(100, sender.integerValue));
+    [NSUserDefaults.standardUserDefaults setInteger:self.desiredTouchpadBrightness forKey:kTouchpadBrightnessKey];
+    [self.touchpadBrightnessView setBrightness:self.desiredTouchpadBrightness];
+    [self applyEffectiveBrightnessImmediate:NO];
+}
+
+- (void)toggleTouchpadLight:(id)sender
+{
+    self.touchpadLightEnabled = !self.touchpadLightEnabled;
+    [NSUserDefaults.standardUserDefaults setBool:self.touchpadLightEnabled forKey:kTouchpadLightEnabledKey];
+    [self applyEffectiveBrightnessImmediate:YES];
+    [self refreshMenuState];
+}
+
+- (NSInteger)touchpadBrightnessForCurrentState
+{
+    if (!self.touchpadLightEnabled || [self shouldForceLightsOff] ||
+        self.computerSleeping || [self.activeProfile isEqualToString:kProfileOff]) return 0;
+    if (self.onBattery && [NSUserDefaults.standardUserDefaults boolForKey:kBatteryProfileEnabledKey]) return 0;
+    return self.desiredTouchpadBrightness;
+}
+
+- (void)sendTouchpadBrightnessImmediate:(BOOL)immediate
+{
+    self.effectiveTouchpadBrightness = [self touchpadBrightnessForCurrentState];
+    NSUInteger generation = ++self.touchpadWriteGeneration;
+    if (self.computerSleeping) return;
+    NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - self.lastTouchpadWrite;
+    void (^write)(void) = ^{
+        if (generation != self.touchpadWriteGeneration || self.computerSleeping) return;
+        self.lastTouchpadWrite = NSProcessInfo.processInfo.systemUptime;
+        self.touchpadLightWriteOK = [AlienFX_Bridge.sharedManager setTouchpadBrightness:(uint8_t)[self touchpadBrightnessForCurrentState]];
+        [self writeStatusSnapshot];
+    };
+    if (immediate || elapsed >= kHIDWriteInterval) write();
+    else dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kHIDWriteInterval - elapsed) * NSEC_PER_SEC)), dispatch_get_main_queue(), write);
+}
+
+- (void)enableTouchpad
+{
+    if (self.disabledTouchpadButtons) {
+        IOHIDDeviceClose(self.disabledTouchpadButtons, kIOHIDOptionsTypeSeizeDevice);
+        CFRelease(self.disabledTouchpadButtons);
+        self.disabledTouchpadButtons = NULL;
+    }
+    if (!self.disabledTouchpad) return;
+    // Closing (including process exit/crash) releases the exclusive claim.
+    IOHIDDeviceClose(self.disabledTouchpad, kIOHIDOptionsTypeSeizeDevice);
+    CFRelease(self.disabledTouchpad);
+    self.disabledTouchpad = NULL;
+}
+
+- (void)toggleTouchpad:(id)sender
+{
+    if (self.disabledTouchpad) {
+        [self enableTouchpad];
+    } else {
+        self.touchpadFailureStage = @"find surface";
+        self.lastTouchpadButtonsResult = kIOReturnNoDevice;
+        // Match the internal Voodoo simulator, never a USB/Bluetooth mouse.
+        io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault,
+            IOServiceMatching("VoodooInputSimulatorDevice"));
+        IOHIDDeviceRef device = service ? IOHIDDeviceCreate(kCFAllocatorDefault, service) : NULL;
+        // The two physical buttons are a separate HID device under the same RMIBus.
+        io_registry_entry_t bus = service;
+        uint64_t busID = 0;
+        if (bus) IOObjectRetain(bus);
+        while (bus) {
+            if (IOObjectConformsTo(bus, "RMIBus")) { IORegistryEntryGetRegistryEntryID(bus, &busID); IOObjectRelease(bus); break; }
+            io_registry_entry_t parent = IO_OBJECT_NULL;
+            IORegistryEntryGetParentEntry(bus, kIOServicePlane, &parent);
+            IOObjectRelease(bus); bus = parent;
+        }
+        if (service) IOObjectRelease(service);
+        CFTypeRef serial = device ? IOHIDDeviceGetProperty(device, CFSTR(kIOHIDSerialNumberKey)) : NULL;
+        BOOL matches = busID && serial && CFEqual(serial, CFSTR("Voodoo Magic Trackpad 2 Simulator"));
+        if (matches) self.touchpadFailureStage = @"open surface";
+        IOReturn result = matches ? IOHIDDeviceOpen(device, kIOHIDOptionsTypeSeizeDevice) : kIOReturnNoDevice;
+        if (result == kIOReturnSuccess) {
+            self.disabledTouchpad = device;
+            io_iterator_t iterator = IO_OBJECT_NULL;
+            IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOHIDPointingEventDevice"), &iterator);
+            io_service_t candidate;
+            while (iterator && (candidate = IOIteratorNext(iterator))) {
+                io_registry_entry_t ancestor = candidate;
+                IOObjectRetain(ancestor);
+                BOOL trackpointParent = NO;
+                BOOL sameBus = NO;
+                while (ancestor) {
+                    if (IOObjectConformsTo(ancestor, "TrackpointDevice")) trackpointParent = YES;
+                    uint64_t registryID = 0;
+                    IORegistryEntryGetRegistryEntryID(ancestor, &registryID);
+                    if (registryID == busID) { sameBus = YES; IOObjectRelease(ancestor); break; }
+                    io_registry_entry_t parent = IO_OBJECT_NULL;
+                    IORegistryEntryGetParentEntry(ancestor, kIOServicePlane, &parent);
+                    IOObjectRelease(ancestor); ancestor = parent;
+                }
+                if (sameBus && trackpointParent) {
+                    IOHIDDeviceRef buttons = IOHIDDeviceCreate(kCFAllocatorDefault, candidate);
+                    self.lastTouchpadButtonsResult = buttons ? IOHIDDeviceOpen(buttons, kIOHIDOptionsTypeSeizeDevice) : kIOReturnUnsupported;
+                    if (self.lastTouchpadButtonsResult == kIOReturnSuccess) self.disabledTouchpadButtons = buttons;
+                    else if (buttons) CFRelease(buttons);
+                    IOObjectRelease(candidate);
+                    break;
+                }
+                IOObjectRelease(candidate);
+            }
+            if (iterator) IOObjectRelease(iterator);
+            // Legacy IOHIDPointingEventDevice exposes no HID user client on this
+            // machine. Its optional failure must not undo the surface claim.
+            self.touchpadFailureStage = @"none";
+        } else {
+            if (device) CFRelease(device);
+        }
+        self.lastTouchpadResult = result;
+        if (result != kIOReturnSuccess) {
+            NSAlert *alert = [NSAlert new];
+            alert.messageText = @"Could not disable the internal touchpad";
+            NSString *reason;
+            if (result == kIOReturnNotPermitted && !CGPreflightListenEventAccess()) {
+                reason = @"Input Monitoring is not authorized. Enable AlienFX in Privacy & Security > Input Monitoring, then quit and reopen it.";
+            } else if (result == kIOReturnNoDevice) {
+                reason = @"The supported internal touchpad could not be found. This is a device detection failure, not an Input Monitoring permission error.";
+            } else {
+                reason = @"The driver rejected access to the touchpad. Check Copy Diagnostics for the failure stage and device status.";
+            }
+            alert.informativeText = [NSString stringWithFormat:@"The touchpad remains enabled (IOKit 0x%08x, %@). %@", result, self.touchpadFailureStage, reason];
+            [self writeStatusSnapshot];
+            [alert runModal];
+        }
+    }
+    [self refreshMenuState];
+}
+
+- (void)firmwareKeyPressed:(UInt32)key
+{
+    self.lastFirmwareKey = [NSString stringWithFormat:@"F%u", key];
+    self.firmwareKeyCount++;
+    self.firmwareKeyItem.title = [NSString stringWithFormat:@"Firmware key: %@ · %lu events", self.lastFirmwareKey, (unsigned long)self.firmwareKeyCount];
+    [self writeStatusSnapshot];
+    if (key == 20) [self toggleTouchpad:nil];
+    // Other channels remain capture-only until the physical key is identified.
+}
+
+- (void)writeStatusSnapshot
+{
+    NSDictionary *snapshot = @{
+        @"version": [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"test",
+        @"inputMonitoring": @(CGPreflightListenEventAccess()),
+        @"touchpadDisabled": @(self.disabledTouchpad != NULL),
+        @"physicalButtonsDisabled": @(self.disabledTouchpadButtons != NULL),
+        @"physicalButtonsResult": [NSString stringWithFormat:@"0x%08x", self.lastTouchpadButtonsResult],
+        @"touchpadFailureStage": self.touchpadFailureStage ?: @"not attempted",
+        @"lastTouchpadResult": [NSString stringWithFormat:@"0x%08x", self.lastTouchpadResult],
+        @"lightWriteAccepted": @(self.touchpadLightWriteOK),
+        @"desiredTouchpadBrightness": @(self.desiredTouchpadBrightness),
+        @"effectiveTouchpadBrightness": @([self touchpadBrightnessForCurrentState]),
+        @"firmwareKey": self.lastFirmwareKey ?: @"none",
+        @"firmwareKeyCount": @(self.firmwareKeyCount),
+        @"firmwareHotkeysRegistered": @(self.firmwareHotKeys.count),
+        @"timestamp": @([NSDate date].timeIntervalSince1970)
+    };
+    NSString *directory = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/AlienFX"];
+    [NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:snapshot options:NSJSONWritingPrettyPrinted error:nil];
+    [data writeToFile:[directory stringByAppendingPathComponent:@"status.json"] atomically:YES];
+}
+
 #pragma mark Effective state
 
 - (BOOL)shouldForceLightsOff
@@ -700,6 +930,7 @@ static CGEventRef AFXTouchGuardEventCallback(CGEventTapProxy proxy, CGEventType 
         [self scheduleReconnectStartingAtAttempt:0 delay:0.25];
     }
 
+    [self sendTouchpadBrightnessImmediate:immediate];
     [self updateHeader];
 }
 
@@ -978,10 +1209,26 @@ static CGEventRef AFXTouchGuardEventCallback(CGEventTapProxy proxy, CGEventType 
 
     if (downStatus != noErr) self.brightnessDownHotKey = NULL;
     if (upStatus != noErr) self.brightnessUpHotKey = NULL;
+    EventHotKeyID touchpadID = {kAFXHotKeySignature, kAFXHotKeyTouchpad};
+    RegisterEventHotKey(kVK_F11, controlKey | optionKey, touchpadID,
+        GetApplicationEventTarget(), 0, &_touchpadHotKey);
+    self.firmwareHotKeys = [NSMutableArray array];
+    // F14/F15 are reserved for the existing VoodooPS2 brightness route.
+    const UInt32 keys[] = {kVK_F13, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20};
+    const UInt32 channels[] = {13, 16, 17, 18, 19, 20};
+    for (UInt32 i = 0; i < 6; i++) {
+        EventHotKeyRef ref = NULL;
+        EventHotKeyID identifier = {kAFXHotKeySignature, channels[i]};
+        if (RegisterEventHotKey(keys[i], 0, identifier, GetApplicationEventTarget(), 0, &ref) == noErr)
+            [self.firmwareHotKeys addObject:[NSValue valueWithPointer:ref]];
+    }
 }
 
 - (void)unregisterGlobalHotKeys
 {
+    for (NSValue *value in self.firmwareHotKeys) UnregisterEventHotKey(value.pointerValue);
+    [self.firmwareHotKeys removeAllObjects];
+    if (self.touchpadHotKey) { UnregisterEventHotKey(self.touchpadHotKey); self.touchpadHotKey = NULL; }
     if (self.brightnessDownHotKey) {
         UnregisterEventHotKey(self.brightnessDownHotKey);
         self.brightnessDownHotKey = NULL;
@@ -1058,6 +1305,8 @@ static CGEventRef AFXTouchGuardEventCallback(CGEventTapProxy proxy, CGEventType 
 
 - (void)computerSleep
 {
+    [self enableTouchpad];
+    self.touchpadWriteGeneration++;
     // Make the last chassis command before releasing HID resources explicitly
     // keep the power-button Alien head on at a low level. This avoids leaving
     // the firmware in an "off" state that suppresses the normal sleep blink.
@@ -1164,14 +1413,20 @@ static CGEventRef AFXTouchGuardEventCallback(CGEventTapProxy proxy, CGEventType 
 {
     [self.keyboardBrightnessView setBrightness:self.desiredKeyboardBrightness];
     [self.chassisBrightnessView setBrightness:self.desiredChassisBrightness];
+    [self.touchpadBrightnessView setBrightness:self.desiredTouchpadBrightness];
 }
 
 - (void)refreshMenuState
 {
+    self.touchpadEnabledItem.title = self.disabledTouchpad && !self.disabledTouchpadButtons
+        ? @"Touchpad Surface Enabled · Buttons Still Active" : @"Touchpad Surface Enabled";
+    self.touchpadEnabledItem.state = self.disabledTouchpad ? NSControlStateValueOff : NSControlStateValueOn;
+    self.touchpadLightItem.state = self.touchpadLightEnabled ? NSControlStateValueOn : NSControlStateValueOff;
     [self refreshSliderValues];
     [self updateHeader];
     [self refreshProfileMenu];
     [self refreshAutomationMenu];
+    [self writeStatusSnapshot];
 }
 
 - (void)refreshProfileMenu
@@ -1309,6 +1564,12 @@ static CGEventRef AFXTouchGuardEventCallback(CGEventTapProxy proxy, CGEventType 
         (long)kBrightnessStep,
         (long)self.reconnectAttempt];
 
+    diagnostics = [diagnostics stringByAppendingFormat:@"\nTouchpad input: %@ (re-enabled on quit/sleep)\nTouchpad light: %@, desired %ld%%, effective %ld%%, last HID write %@\nTouchpad shortcut: Ctrl+Option+F11 %@; Fn+F11 requires the AFXKEY EFI bridge; hardware verification pending\n",
+        self.disabledTouchpad ? (self.disabledTouchpadButtons ? @"Disabled (surface and physical buttons)" : @"Surface disabled; physical buttons remain active") : @"Enabled",
+        self.touchpadLightEnabled ? @"On at launch" : @"Off at launch",
+        (long)self.desiredTouchpadBrightness, (long)self.effectiveTouchpadBrightness,
+        self.touchpadLightWriteOK ? @"accepted" : @"failed/not sent",
+        self.touchpadHotKey ? @"registered" : @"unavailable"];
     NSPasteboard *pasteboard = NSPasteboard.generalPasteboard;
     [pasteboard clearContents];
     [pasteboard setString:diagnostics forType:NSPasteboardTypeString];

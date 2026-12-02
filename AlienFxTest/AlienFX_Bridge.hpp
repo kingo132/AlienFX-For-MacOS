@@ -29,6 +29,8 @@
 /// Brightness only (0...100). These calls do not intentionally modify RGB.
 - (BOOL)setKeyboardBrightness:(uint8_t)brightness;
 - (BOOL)setChassisBrightness:(uint8_t)brightness;
+/// Independent API v4 light ID 1; preserves the stored touchpad colour.
+- (BOOL)setTouchpadBrightness:(uint8_t)brightness;
 
 /// Screen-off / lock policy for Area-51m R2. Non-power chassis zones are
 /// turned off while the power-button Alien head remains dimly lit so firmware
